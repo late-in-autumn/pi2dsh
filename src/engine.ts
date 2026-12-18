@@ -190,6 +190,7 @@ interface AgentScopedMount {
 /** The loose shapes of the official DSH seams this file consumes. */
 interface AgentLike {
   ctx: Context
+  session?: { header?: { origin?: unknown } }
 }
 interface EngineHostContext {
   /** Un-injected reflection access (the ctx.get('loader') idiom): the engine
@@ -200,7 +201,7 @@ interface EngineHostContext {
   on(name: string, listener: (...args: never[]) => unknown): () => void
 }
 interface AgentRegistryLike {
-  roots?(): AgentLike[]
+  list?(): AgentLike[]
 }
 
 /**
@@ -237,19 +238,7 @@ export function installAgentScopedMounts(
     }
   }
 
-  const isRootAgent = (agent: object): boolean => {
-    // Subagents keep Pi's own sub-session semantics through the session
-    // bridge; only runtime roots receive a Pi runtime (the same distinction
-    // DSH's schedule plugin draws via agents.roots()).
-    const agents = registry()
-    const roots = agents?.roots
-    if (typeof roots !== 'function') return true
-    try {
-      return (roots.call(agents) as unknown[]).includes(agent)
-    } catch {
-      return true
-    }
-  }
+  const isRootAgent = (agent: AgentLike): boolean => agent.session?.header?.origin !== 'subagent'
 
   const ensureMount = (agent: AgentLike): AgentScopedMount => {
     let mount = mounts.get(agent)
@@ -281,9 +270,9 @@ export function installAgentScopedMounts(
   // Engine apply awaits this work; creation-time instances share the same map.
   return preparedPackages.then(async () => {
     const agents = registry()
-    const roots = agents?.roots
-    if (typeof roots !== 'function') return
-    await Promise.all(roots.call(agents).map(agent => ensureMount(agent).ready))
+    const list = agents?.list
+    if (typeof list !== 'function') return
+    await Promise.all(list.call(agents).filter(isRootAgent).map(agent => ensureMount(agent).ready))
   })
 }
 
@@ -344,25 +333,6 @@ export function installNativeSubagentMounts(
   if (!enabled) return
   const host = ctx as unknown as EngineHostContext
 
-  // The root path's own predicate, applied at the same event it applies its
-  // (see installAgentScopedMounts): a runtime root is initialized
-  // there. Failing closed keeps the partition exact when roots() is absent.
-  const isRootAgent = (agent: object): boolean => {
-    let agents: AgentRegistryLike | undefined
-    try {
-      agents = host.get?.('agents') as AgentRegistryLike | undefined
-    } catch {
-      return true
-    }
-    const roots = agents?.roots
-    if (typeof roots !== 'function') return true
-    try {
-      return (roots.call(agents) as unknown[]).includes(agent)
-    } catch {
-      return true
-    }
-  }
-
   // child scope (agent.ctx) -> its mount's readiness. Reading the catalog
   // after preparation (never before) covers children published while the
   // engine was still preparing; no catalog = plain child, exactly the bridge
@@ -404,9 +374,6 @@ export function installNativeSubagentMounts(
     if (!runtimeInternals.isSubagentOrigin(agent as unknown as Record<string, unknown>)) return
     const session = (agent as { session?: { id?: unknown } }).session ?? agent
     if (String((session as { id?: unknown }).id ?? '').startsWith(BRIDGE_CHILD_SESSION_ID_PREFIX)) return
-    // Runtime roots are the root-mount path's territory; serving them here
-    // would race a second mount onto the same scope.
-    if (isRootAgent(agent)) return
     await ensureMount(agent)
   }
 

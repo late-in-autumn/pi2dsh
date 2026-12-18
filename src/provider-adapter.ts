@@ -487,6 +487,9 @@ const DSH_COMPAT_FIELD_PROTOCOLS = {
   vllmPriority: COMPLETIONS,
   supportsMaxOutputTokens: RESPONSES,
   maxTokensField: COMPLETIONS,
+  requiresNonNullAssistantContent: COMPLETIONS,
+  requiresToolsWithToolHistory: COMPLETIONS,
+  promptCacheKeyMode: COMPLETIONS_AND_RESPONSES,
   requiresToolResultName: COMPLETIONS,
   requiresAssistantAfterToolResult: COMPLETIONS,
   requiresThinkingAsText: COMPLETIONS,
@@ -502,6 +505,9 @@ const DSH_COMPAT_FIELD_PROTOCOLS = {
   forceAdaptiveThinking: ANTHROPIC,
   allowEmptySignature: ANTHROPIC,
   supportsStrictTools: ANTHROPIC,
+  supportsMessageThreads: ANTHROPIC,
+  supportsMidConvoSystemMessages: ANTHROPIC,
+  supportsMidConvoToolChanges: ANTHROPIC,
 } satisfies Record<keyof PiAiCompatProfile, ReadonlySet<string>>
 
 function recordOf(value: unknown): UnknownRecord | undefined {

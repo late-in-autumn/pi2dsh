@@ -8,14 +8,74 @@ import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import * as llm from '@deepseek-ai/dsh-llm'
 import type { Context } from '@deepseek-ai/cordis'
 import ToolRuntime, { type ToolExecutionInput, type ToolExecutionResult } from '@deepseek-ai/dsh-tools'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
-import SessionStore from '@deepseek-ai/dsh-session'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-registry-native'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { ArraySessionData } from '@deepseek-ai/dsh-session-data'
+import { buildSessionHeader, checkSessionLog, type SessionHeaderMeta, type SessionId } from '@deepseek-ai/dsh-session'
+import { SessionDataService, type SessionData } from '@deepseek-ai/dsh-session-data'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
 
 /** Session projections must be active before AgentRegistry publishes its API. */
 export async function mountSessions(ctx: Context): Promise<void> {
+  await ctx.plugin(FixtureSessionDataService)
   await ctx.plugin(SessionStore)
   await ctx.plugin(SessionProjections)
+}
+
+class FixtureSessionData extends ArraySessionData {
+  constructor(log: import('@deepseek-ai/dsh-session').CheckSessionLogResult, private readonly fixtureService: SessionDataService) {
+    super(log, fixtureService)
+  }
+
+  override async fork(childId: SessionId, options: import('@deepseek-ai/dsh-session-data').SessionForkOptions): Promise<SessionData> {
+    const events = this.snapshotEvents(0 as never, options.at + 1 as never)
+    return this.fixtureService.create(childId, { ...options.meta, isSeeded: true }, {
+      seed: events,
+      inheritedEventCount: events.length as never,
+    })
+  }
+}
+
+class FixtureSessionDataService extends SessionDataService {
+  protected override async createData(header: import('@deepseek-ai/dsh-session').SessionHeader, options: import('@deepseek-ai/dsh-session-data').SessionDataCreateOptions): Promise<SessionData> {
+    return new FixtureSessionData(checkSessionLog(
+      header.id, header, options.seed, options.inheritedEventCount, 'snapshot',
+    ), this)
+  }
+  override open(): Promise<never> { return Promise.reject(new Error('fixture sessions are memory-only')) }
+}
+
+/** Enter an Agent in fixtures that drive its lifecycle events explicitly. */
+export function enterAgent(ctx: Context, agent: Parameters<Context['agents']['enter']>[0]): () => void {
+  return ctx.agents.enter(agent)
+}
+
+/** Enter and announce an Agent in fixtures that provide its full structural lifecycle. */
+export async function registerAgent(ctx: Context, agent: Parameters<Context['agents']['enter']>[0]): Promise<() => void> {
+  const dispose = ctx.agents.enter(agent)
+  try {
+    await ctx.agents.announce(agent, 'startup')
+  } catch (error: unknown) {
+    dispose()
+    throw error
+  }
+  return dispose
+}
+
+/** Create and publish a valid in-memory Session for host fixtures. */
+export function createSession(ctx: Context | { get?(name: string): unknown; sessions: Context['sessions'] }, id: SessionId, meta: SessionHeaderMeta = {}): import('@deepseek-ai/dsh-session').Session {
+  const service = ctx.get?.('sessionData') as SessionDataService | undefined ?? new FixtureSessionDataService(ctx as Context)
+  const header = buildSessionHeader(id, meta)
+  const data = new FixtureSessionData(checkSessionLog(id, header, [], undefined, 'snapshot'), service)
+  const session = ctx.sessions.prepare(data, { mode: 'create' })
+  const dispose = ctx.sessions.enter(session)
+  try {
+    ctx.sessions.announce(session)
+  } catch (error: unknown) {
+    dispose()
+    throw error
+  }
+  return session
 }
 
 /** The stock 0.2.2 composition separates registration from execution. */
@@ -31,7 +91,7 @@ export async function executeTool(ctx: unknown, input: Omit<ToolExecutionInput, 
     calls: [{ type: 'tool-call', id: input.callId, name: input.name, arguments: JSON.stringify(input.arguments) }],
     signal: input.signal,
     ...(input.agent === undefined ? {} : { agent: input.agent as NonNullable<ToolExecutionInput['agent']> }),
-    ...(input.toolSet === undefined ? {} : { toolSet: input.toolSet }),
+    ...(input.toolStep === undefined ? {} : { toolStep: input.toolStep }),
   })
   const result = batch.results.find(item => item.callId === input.callId)
   if (result === undefined) throw new Error(`host executor omitted ${input.callId}`)

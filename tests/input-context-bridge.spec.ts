@@ -1,4 +1,4 @@
-import { mountSessions } from './lib/dsh-compat.js'
+import { createSession, mountSessions } from './lib/dsh-compat.js'
 import { mountTools, executeTool } from './lib/dsh-compat.js'
 // Input/Context Bridge contracts — Pi's before_agent_start and context events
 // on DSH's step seams. The tests drive the agent loop's REAL order, which is
@@ -20,7 +20,8 @@ import { Context, type Plugin } from '@deepseek-ai/cordis'
 import AgentRegistry, { agentEvents } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { CallId } from './lib/dsh-compat.js'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import SystemPrompt, { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
@@ -132,9 +133,7 @@ async function mountedContext() {
     systemPrompt: { assemble(input?: Record<string, unknown>): Promise<Record<string, unknown>> }
     tools: { execute(input: Record<string, unknown>): Promise<{ isError: boolean }> }
   }
-  const session = typedCtx.sessions.create(SessionId('pi2dsh-icb'), {
-    meta: { createdAt: Date.now(), cwd: bundle },
-  })
+  const session = createSession(ctx, SessionId('pi2dsh-icb'), { createdAt: Date.now(), cwd: bundle })
   const agent = { id: session.id, session, options: {}, steer() {}, inject() {}, followup() {}, whenIdle: () => Promise.resolve() }
   typedCtx.agents.register(agent)
   return { ctx, typedCtx, agent }

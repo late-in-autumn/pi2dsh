@@ -1,4 +1,4 @@
-import { mountSessions } from './lib/dsh-compat.js'
+import { createSession, mountSessions } from './lib/dsh-compat.js'
 import { mountTools } from './lib/dsh-compat.js'
 // Capability contract: Pi session-control operations run on DSH's OWN
 // official surfaces, and what has no DSH mapping degrades legibly.
@@ -25,7 +25,8 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
@@ -63,7 +64,6 @@ async function composeHost(options: { withSessions?: boolean } = {}): Promise<Co
 
 interface TypedHost {
   sessions?: {
-    create(id?: unknown, options?: Record<string, unknown>): { id: unknown; header: Record<string, unknown> }
     list(): Array<{ id: unknown; header: Record<string, unknown> }>
     get(id: unknown): unknown
   }
@@ -74,9 +74,9 @@ function makeAgent(ctx: Context, root: string): Record<string, unknown> {
   const typed = ctx as unknown as TypedHost
   // Without a session service (the refusal-channel scenario) the command
   // runtime still needs an agent session to log against — a minimal stand-in.
-  const session = typed.sessions?.create(SessionId('pi2dsh-capability-probe'), {
-    meta: { createdAt: Date.now(), cwd: root },
-  }) ?? { id: 'pi2dsh-capability-probe', events: [], append() {}, header: { cwd: root } }
+  const session = typed.sessions === undefined
+    ? { id: 'pi2dsh-capability-probe', events: [], append() {}, header: { cwd: root } }
+    : createSession(ctx, SessionId('pi2dsh-capability-probe'), { createdAt: Date.now(), cwd: root })
   return {
     id: session.id,
     session,
@@ -217,8 +217,8 @@ describe('session control on a real DSH composition', () => {
     const created = after.filter(session => String(session.id) !== 'pi2dsh-capability-probe')
     expect(created).toHaveLength(3)
     expect(created.every(session => session.header.parentSession === undefined && session.header.origin === undefined)).toBe(true)
-    expect(created.filter(session => session.header.isSeeded === true)).toHaveLength(2)
-    expect(created.filter(session => session.header.isSeeded === false)).toHaveLength(1)
+    expect(created.filter(session => session.header.isSeeded === true)).toHaveLength(1)
+    expect(created.filter(session => session.header.isSeeded === false)).toHaveLength(2)
 
     // The command survived its own reload-remount and still executes.
     const again = await typed.commands.execute(agent as never, '/cap-sessions', [], new AbortController().signal)
@@ -234,7 +234,7 @@ describe('session control on a real DSH composition', () => {
   it('switches to a live session by id or Pi-style path, and throws honestly for unknown sessions', async () => {
     const { ctx, root } = await mountProbe({ 'probe.ts': SESSION_PROBE })
     const typed = ctx as unknown as TypedHost
-    typed.sessions!.create(SessionId('other-live-session'), { meta: { createdAt: Date.now(), cwd: root } })
+    createSession(ctx, SessionId('other-live-session'), { createdAt: Date.now(), cwd: root })
     const agent = makeAgent(ctx, root)
 
     const byPath = await typed.commands.execute(agent as never, '/cap-switch /somewhere/other-live-session.jsonl', [], new AbortController().signal)

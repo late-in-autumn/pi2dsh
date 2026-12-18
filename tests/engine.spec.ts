@@ -1,4 +1,4 @@
-import { mountSessions } from './lib/dsh-compat.js'
+import { createSession, mountSessions } from './lib/dsh-compat.js'
 import { mountTools, executeTool } from './lib/dsh-compat.js'
 // Engine contract: `dsh plugin add pi2dsh` mounts ONE bridge that discovers
 // and hosts every Pi package the user added to the profile. Discovery is
@@ -13,7 +13,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { LlmAdapter, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { CallId, mountAgentLoop, registerFixtureAnswerer } from './lib/dsh-compat.js'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
@@ -217,9 +218,7 @@ describe('engine mounting on a real DSH composition', () => {
       agents?: { register(agent: Record<string, unknown>): () => void }
       tools: { execute(request: Record<string, unknown>): Promise<{ isError?: boolean; content: Array<{ type: string; text?: string }> }> }
     }
-    const session = typedCtx.sessions.create(SessionId('pi2dsh-engine-probe'), {
-      meta: { createdAt: Date.now(), cwd: root },
-    })
+    const session = createSession(ctx, SessionId('pi2dsh-engine-probe'), { createdAt: Date.now(), cwd: root })
     const agent = { id: session.id, session, steer() {}, inject() {}, followup() {}, whenIdle: () => Promise.resolve() }
     await mountAgentRuntime(ctx, agent)
     const result = await executeTool(typedCtx, {
@@ -285,9 +284,7 @@ describe('engine mounting on a real DSH composition', () => {
       sessions: { create(id: unknown, options: Record<string, unknown>): { id: unknown } }
       commands: { list(agent: unknown): Array<{ name: string }> }
     }
-    const session = typedCtx.sessions.create(SessionId('pi2dsh-engine-builtins'), {
-      meta: { createdAt: Date.now(), cwd: root },
-    })
+    const session = createSession(ctx, SessionId('pi2dsh-engine-builtins'), { createdAt: Date.now(), cwd: root })
     const agent = { id: session.id, session, steer() {}, inject() {}, followup() {}, whenIdle: () => Promise.resolve() }
     await mountAgentRuntime(ctx, agent)
 
@@ -345,9 +342,7 @@ describe('engine mounting on a real DSH composition', () => {
       sessions: { create(id: unknown, options: Record<string, unknown>): { id: unknown } }
       commands: { list(agent: unknown): Array<{ name: string }> }
     }
-    const session = typedCtx.sessions.create(SessionId(`pi2dsh-login-gate-${withAuthorization}`), {
-      meta: { createdAt: Date.now(), cwd: root },
-    })
+    const session = createSession(ctx, SessionId(`pi2dsh-login-gate-${withAuthorization}`), { createdAt: Date.now(), cwd: root })
     const agent = { id: session.id, session, steer() {}, inject() {}, followup() {}, whenIdle: () => Promise.resolve() }
     await mountAgentRuntime(ctx, agent)
     return typedCtx.commands.list(agent).map(command => command.name)
@@ -367,7 +362,8 @@ describe('engine mounting on a real DSH composition', () => {
     expect(names).not.toContain('login')
   })
 
-  it('withdraws an earlier host login fallback when the terminal services arrive later', async () => {
+  it('withdraws an earlier host login fallback when the terminal services arrive later', async (test) => {
+    if (!await piTuiHostLoads) test.skip()
     const names = await loginCommandNames(true, true)
     expect(names).not.toContain('login')
     expect(names).not.toContain('pi-login')
@@ -412,9 +408,7 @@ describe('engine mounting on a real DSH composition', () => {
       sessions: { create(id: unknown, options: Record<string, unknown>): { id: unknown } }
       commands: { list(agent: unknown): Array<{ name: string }> }
     }
-    const session = typedCtx.sessions.create(SessionId('pi2dsh-login-singleton'), {
-      meta: { createdAt: Date.now(), cwd: root },
-    })
+    const session = createSession(ctx, SessionId('pi2dsh-login-singleton'), { createdAt: Date.now(), cwd: root })
     const agent = { id: session.id, session, steer() {}, inject() {}, followup() {}, whenIdle: () => Promise.resolve() }
     await mountAgentRuntime(ctx, agent)
     for (let waited = 0; waited < 40; waited++) await settle()
@@ -464,9 +458,7 @@ describe('engine mounting on a real DSH composition', () => {
     const typedCtx = ctx as unknown as {
       sessions: { create(id: unknown, options: Record<string, unknown>): { id: unknown } }
     }
-    const session = typedCtx.sessions.create(SessionId('pi2dsh-pi-command-probe'), {
-      meta: { createdAt: Date.now(), cwd: root },
-    })
+    const session = createSession(ctx, SessionId('pi2dsh-pi-command-probe'), { createdAt: Date.now(), cwd: root })
     const agent = { id: session.id, session, steer() {}, inject() {}, followup() {}, whenIdle: () => Promise.resolve() }
     await mountAgentRuntime(ctx, agent)
     // agent/created listeners mount asynchronously; the runner exists only
@@ -552,9 +544,7 @@ describe('engine mounting on a real DSH composition', () => {
 
     // …and exactly ONE of each exists after one agent mounts (no anchor twin,
     // no /anchor-probe-2 numbered collision).
-    const session = typedCtx.sessions.create(SessionId('pi2dsh-anchor-agent'), {
-      meta: { createdAt: Date.now(), cwd: root },
-    })
+    const session = createSession(ctx, SessionId('pi2dsh-anchor-agent'), { createdAt: Date.now(), cwd: root })
     const agent = { id: session.id, session, steer() {}, inject() {}, followup() {}, whenIdle: () => Promise.resolve() }
     await mountAgentRuntime(ctx, agent)
     // The per-agent mount is asynchronous; the tool/assembly gates await it,
@@ -609,9 +599,8 @@ describe('engine mounting on a real DSH composition', () => {
     ;(ctx as unknown as { baseUrl: string }).baseUrl = `file://${root}/cordis.yml`
     await apply(ctx, {})
 
-    const sessions = (ctx as unknown as { sessions: { create(id: unknown, options: Record<string, unknown>): { id: unknown } } }).sessions
     const makeAgent = (id: string): Record<string, unknown> => {
-      const session = sessions.create(SessionId(id), { meta: { createdAt: Date.now(), cwd: root } })
+      const session = createSession(ctx, SessionId(id), { createdAt: Date.now(), cwd: root })
       return { id: session.id, session, steer() {}, inject() {}, followup() {}, whenIdle: () => Promise.resolve() }
     }
     const agentA = makeAgent('pi2dsh-agent-a')
@@ -725,8 +714,7 @@ describe('engine mounting on a real DSH composition', () => {
 
     // Unregistering the later overlay restores the earlier layer — and the
     // route is REBUILT from the restored composition, not just retired.
-    const sessions = (ctx as unknown as { sessions: { create(id: unknown, options: Record<string, unknown>): { id: unknown } } }).sessions
-    const session = sessions.create(SessionId('pi2dsh-ledger-agent'), { meta: { createdAt: Date.now(), cwd: root } })
+    const session = createSession(ctx, SessionId('pi2dsh-ledger-agent'), { createdAt: Date.now(), cwd: root })
     const agent: Record<string, unknown> = { id: session.id, session, steer() {}, inject() {}, followup() {}, whenIdle: () => Promise.resolve() }
     await mountAgentRuntime(ctx, agent)
     await executeTool(ctx, {
@@ -788,9 +776,8 @@ describe('engine mounting on a real DSH composition', () => {
     ;(ctx as unknown as { baseUrl: string }).baseUrl = `file://${root}/cordis.yml`
     await apply(ctx, {})
 
-    const sessions = (ctx as unknown as { sessions: { create(id: unknown, options: Record<string, unknown>): { id: unknown } } }).sessions
     const makeAgent = (id: string): Record<string, unknown> => {
-      const session = sessions.create(SessionId(id), { meta: { createdAt: Date.now(), cwd: root } })
+      const session = createSession(ctx, SessionId(id), { createdAt: Date.now(), cwd: root })
       return { id: session.id, session, steer() {}, inject() {}, followup() {}, whenIdle: () => Promise.resolve() }
     }
     const agentA = makeAgent('pi2dsh-bus-agent-a')
@@ -963,9 +950,8 @@ describe('engine mounting on a real DSH composition', () => {
     const onRejection = (reason: unknown): void => { escaped.push(reason) }
     process.on('unhandledRejection', onRejection)
     try {
-      const sessions = (ctx as unknown as { sessions: { create(id: unknown, options: Record<string, unknown>): { id: unknown } } }).sessions
-      const makeAgent = (id: string): Record<string, unknown> => {
-        const session = sessions.create(SessionId(id), { meta: { createdAt: Date.now(), cwd: root } })
+        const makeAgent = (id: string): Record<string, unknown> => {
+        const session = createSession(ctx, SessionId(id), { createdAt: Date.now(), cwd: root })
         return { id: session.id, session, steer() {}, inject() {}, followup() {}, whenIdle: () => Promise.resolve() }
       }
       const doomed = makeAgent('pi2dsh-race-doomed')

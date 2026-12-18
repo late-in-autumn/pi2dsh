@@ -1,4 +1,4 @@
-import { mountSessions } from './lib/dsh-compat.js'
+import { createSession, mountSessions } from './lib/dsh-compat.js'
 import { mountTools, executeTool } from './lib/dsh-compat.js'
 // Public Pi API -> real DSH command runtime -> dsh-TUI service contract.
 // This closes the gap a module-only scene test cannot: ctx.mode/hasUI,
@@ -12,7 +12,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { Context, type Plugin } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
@@ -148,7 +149,7 @@ beforeAll(async () => {
       await applyPiPackage(inner, { rootUrl: pathToFileURL(`${pkgDir}/`), manifest })
     },
   }
-  const session = ctx.sessions.create(SessionId('pi2dsh-tui-contract'), { meta: { createdAt: Date.now(), cwd: scratch } })
+  const session = createSession(ctx, SessionId('pi2dsh-tui-contract'), { createdAt: Date.now(), cwd: scratch })
   agent = {
     id: session.id,
     session,
@@ -232,9 +233,7 @@ describe('Pi custom UI on dsh-TUI', () => {
   })
 
   it('waits for an already in-flight session_start before an immediate Pi command', async () => {
-    const session = ctx.sessions.create(SessionId('pi2dsh-tui-immediate-command'), {
-      meta: { createdAt: Date.now(), cwd: scratch },
-    })
+    const session = createSession(ctx, SessionId('pi2dsh-tui-immediate-command'), { createdAt: Date.now(), cwd: scratch })
     const immediateAgent: UnknownRecord = {
       id: session.id,
       session,
@@ -279,9 +278,7 @@ describe('Pi custom UI on dsh-TUI', () => {
   })
 
   it('starts a replacement TUI session before its first Pi tool call', async () => {
-    const session = ctx.sessions.create(SessionId('pi2dsh-tui-immediate-tool'), {
-      meta: { createdAt: Date.now(), cwd: scratch },
-    })
+    const session = createSession(ctx, SessionId('pi2dsh-tui-immediate-tool'), { createdAt: Date.now(), cwd: scratch })
     const immediateAgent: UnknownRecord = {
       id: session.id,
       session,
@@ -310,9 +307,7 @@ describe('Pi custom UI on dsh-TUI', () => {
 
   it('ignores a stale disposal after dsh-TUI has replaced the foreground Agent', async () => {
     const makeAgent = (id: string): UnknownRecord => {
-      const session = ctx.sessions.create(SessionId(id), {
-        meta: { createdAt: Date.now(), cwd: scratch },
-      })
+      const session = createSession(ctx, SessionId(id), { createdAt: Date.now(), cwd: scratch })
       return {
         id: session.id,
         session,

@@ -65,7 +65,7 @@ interface PiTuiUnstableModule {
 
 function service(ctx: TuiSurfaceContext): PiTuiExtensionServiceLike | undefined {
   try {
-    return ctx.get('piTuiExtensions', false) as PiTuiExtensionServiceLike | undefined
+    return ctx.get('piTuiExtensions') as PiTuiExtensionServiceLike | undefined
   } catch {
     return undefined
   }

@@ -15,11 +15,14 @@ import { homedir, tmpdir } from 'node:os'
 import { EventEmitter } from 'node:events'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createRequire } from 'node:module'
+import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { dirname, join, resolve as pathResolve } from 'node:path'
 import { createJiti } from 'jiti'
-import type { Context } from '@deepseek-ai/cordis'
+import { Context } from '@deepseek-ai/cordis'
 import { createUserMessage, type ContentBlock } from '@deepseek-ai/dsh-llm'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionData, SessionDataService } from '@deepseek-ai/dsh-session-data'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
 import { fileContentForPi } from './dsh-content.js'
 import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
@@ -664,10 +667,60 @@ function durableSeqOf(entryId: string): number | undefined {
 }
 
 interface DshSessionsService {
-  create(id?: unknown, options?: UnknownRecord): UnknownRecord
-  fork(source: unknown, boundary?: number, childSessionId?: unknown): UnknownRecord
+  prepare(data: SessionData, options: { mode: 'create' | 'restore' }): UnknownRecord
+  enter(session: UnknownRecord): () => void
+  announce(session: UnknownRecord): void
   get(id: unknown): UnknownRecord | undefined
   list(): UnknownRecord[]
+}
+
+interface DshAgentsService {
+  createFromData(data: SessionData, options: { mode: 'create' | 'restore' }): Promise<{ agent: UnknownRecord }>
+}
+
+async function publishSessionData(ctx: Context, data: SessionData): Promise<UnknownRecord> {
+  const agents = optionalService<DshAgentsService>(ctx, 'agents')
+  if (agents !== undefined) {
+    const agent = (await agents.createFromData(data, { mode: 'create' })).agent
+    if (typeof agent.session !== 'object' || agent.session === null) {
+      throw new Error('pi2dsh: DSH agent creation returned an Agent without a Session')
+    }
+    return agent.session as UnknownRecord
+  }
+  const sessions = optionalService<DshSessionsService>(ctx, 'sessions')
+  if (sessions === undefined) {
+    await data.close().catch(() => {})
+    throw new Error('pi2dsh: session publication needs a DSH agent registry or session store')
+  }
+  let session: UnknownRecord | undefined
+  let detach: (() => void) | undefined
+  try {
+    session = sessions.prepare(data, { mode: 'create' })
+    await data.flush()
+    detach = sessions.enter(session)
+    sessions.announce(session)
+    return session
+  } catch (error: unknown) {
+    detach?.()
+    await data.close().catch(() => {})
+    throw error
+  }
+}
+
+async function createSession(ctx: Context, meta: UnknownRecord): Promise<UnknownRecord> {
+  const sessionData = optionalService<SessionDataService>(ctx, 'sessionData')
+  if (sessionData === undefined) throw new Error('pi2dsh: session creation needs a mounted sessionData service')
+  const data = await sessionData.create(SessionId(`session-${randomUUID()}`), meta)
+  return await publishSessionData(ctx, data)
+}
+
+async function forkSession(ctx: Context, source: UnknownRecord, boundary: number, meta: UnknownRecord): Promise<UnknownRecord> {
+  if (typeof (source as { readonlyView?: unknown }).readonlyView !== 'function') {
+    throw new Error('pi2dsh: the live DSH session does not expose SessionData.readonlyView()')
+  }
+  const view = (source as { readonlyView(): { fork(id: ReturnType<typeof SessionId>, options: { at: number, meta?: UnknownRecord }): Promise<SessionData> } }).readonlyView()
+  const data = await view.fork(SessionId(`session-${randomUUID()}`), { at: boundary, meta })
+  return await publishSessionData(ctx, data)
 }
 
 // DSH's official fork constraint: the seed must not end inside an open turn.
@@ -703,10 +756,14 @@ async function summarizeAbandonedBranch(
     return undefined
   }
   const projection = state.bridge.readonlySessionManager(
-    { id: 'pi2dsh-abandoned-branch', events: abandoned } as never,
+    { id: 'pi2dsh-abandoned-branch', events } as never,
     cwdOf(agent),
   ) as { getEntries?(): unknown[] }
-  const entries = projection.getEntries?.() ?? []
+  const entries = (projection.getEntries?.() ?? []).filter((entry: unknown) => {
+    const id = String((entry as { id?: unknown })?.id ?? '')
+    const seq = /^dsh-(\d+)$/.exec(id)
+    return seq === null || Number(seq[1]) > boundary
+  })
   if (entries.length === 0) return undefined
   const result = await generateBranchSummary(entries, {
     model,
@@ -1425,9 +1482,9 @@ function contextFor(
         const wait = agent?.whenIdle
         if (typeof wait === 'function') await wait.call(agent)
       },
-      // Pi's session-tree operations, on DSH's OWN official surfaces:
-      // ctx.sessions.create() (new session), ctx.sessions.fork() (prefix fork
-      // with lineage + open-turn validation), and the live session store
+      // Pi's session-tree operations use DSH's official Session data:
+      // ctx.sessionData.create() for a new session and readonlyView().fork()
+      // for a prefix fork with lineage and open-turn validation. The live store
       // (switch). The replacement/forked session really exists — it appears in
       // the host's session surfaces, and the withSession callback operates on
       // it through a projection context. What DSH deliberately does NOT have
@@ -1445,11 +1502,7 @@ function contextFor(
           })
           return { cancelled: true }
         }
-        const created = sessions.create(undefined, {
-          meta: {
-            cwd: cwdOf(agent),
-          },
-        })
+        const created = await createSession(ctx, { cwd: cwdOf(agent) })
         const withSession = options?.withSession as ((replaced: unknown) => Promise<void>) | undefined
         await withSession?.(contextFor(ctx, state, agent, signal, true, created))
         capabilityLedgerOf(ctx, state).reportHostDecision({
@@ -1488,11 +1541,8 @@ function contextFor(
         const requested = Math.min(position === 'at' ? seq : seq - 1, events.length - 1)
         const boundary = requested < 0 ? -1 : shrinkToTurnBoundary(events, requested)
         const child = boundary < 0
-          ? sessions.create(undefined, {
-              seed: [], inheritedEventCount: 0,
-              meta: { cwd: cwdOf(agent), isSeeded: true },
-            })
-          : sessions.fork(source, boundary)
+          ? await createSession(ctx, { cwd: cwdOf(agent) })
+          : await forkSession(ctx, source, boundary, { cwd: cwdOf(agent) })
         const withSession = options?.withSession as ((replaced: unknown) => Promise<void>) | undefined
         await withSession?.(contextFor(ctx, state, agent, signal, true, child))
         capabilityLedgerOf(ctx, state).reportHostDecision({
@@ -1528,11 +1578,8 @@ function contextFor(
         const capped = Math.min(seq, events.length - 1)
         const boundary = capped < 0 ? -1 : shrinkToTurnBoundary(events, capped)
         const child = boundary < 0
-          ? sessions.create(undefined, {
-              seed: [], inheritedEventCount: 0,
-              meta: { cwd: cwdOf(agent), isSeeded: true },
-            })
-          : sessions.fork(source, boundary)
+          ? await createSession(ctx, { cwd: cwdOf(agent) })
+          : await forkSession(ctx, source, boundary, { cwd: cwdOf(agent) })
         // Pi's navigateTree can summarize the branch being left. The vendored
         // Pi summarizer runs it over the abandoned durable slice, with the
         // model call on the DSH llm bridge; without a current model route the
@@ -1911,11 +1958,11 @@ async function prepareSessionFileExports(ctx: Context, state: RuntimeState): Pro
   const persistence = optionalService<import('./session-bridge.js').SessionExportPersistence>(ctx, 'sessionPersistence')
   if (typeof persistence?.list !== 'function'
     || (typeof persistence.open !== 'function' && typeof persistence.inspect !== 'function')) return
-  let task = sessionExportTasks.get(ctx.root)
+  let task = sessionExportTasks.get(ctx[Context.root])
   if (task === undefined) {
     task = state.bridge.exportStoredSessions(persistence)
-    sessionExportTasks.set(ctx.root, task)
-    task.catch(() => { sessionExportTasks.delete(ctx.root) })
+    sessionExportTasks.set(ctx[Context.root], task)
+    task.catch(() => { sessionExportTasks.delete(ctx[Context.root]) })
   }
   await task
 }
@@ -3310,7 +3357,7 @@ function sharedThemeFor(shared: SharedHostState, ownerAgent: UnknownRecord | und
 }
 
 function sharedHostStateOf(ctx: Context): SharedHostState {
-  const key = ((ctx as unknown as { root?: object }).root ?? ctx) as object
+  const key = ctx[Context.root]
   let shared = SHARED_HOST_STATE.get(key)
   if (shared === undefined) {
     shared = {
@@ -4179,7 +4226,7 @@ function toolContextFor(ctx: Context, state: RuntimeState, exec: ToolRunContext)
     ...contextFor(ctx, state, agent, exec.signal),
     executeTool,
     get tools() {
-      return ctx.tools.definitions(exec.agent, exec.toolSet).map(tool => ({
+      return ctx.tools.getAll(exec.agent).map(tool => ({
         name: tool.name, label: tool.name, description: tool.description, parameters: cloneJson(tool.parameters),
         execute: async (_id: string, args: unknown, signal?: AbortSignal, onUpdate?: (value: unknown) => void) =>
           (await executeTool(tool.name, args, { ...(signal === undefined ? {} : { signal }), ...(onUpdate === undefined ? {} : { onUpdate }) })).result,
@@ -4284,9 +4331,15 @@ function registerTool(ctx: Context, state: RuntimeState, tool: PiTool): void {
     },
   }
   const conditional = tool.defaultActive === false || tool.exposure === 'hidden' || tool.exposure === 'deferred'
-  const dispose = ctx.tools.register(definition, conditional ? {
-    when: () => tool.exposure !== 'hidden' && state.pendingActiveTools?.includes(tool.name) === true,
-  } : undefined)
+  if (conditional) {
+    const gap = { capability: 'registerTool.activation', packageName: state.packageName,
+      reason: `Pi tool ${JSON.stringify(tool.name)} requires conditional activation that this bridge cannot express on the DSH 0.3 tool root.`,
+      guidance: 'Expose the tool directly or omit it; this bridge refuses it instead of making an inactive Pi tool model-visible.',
+    }
+    capabilityLedgerOf(ctx, state).reportDegraded(gap)
+    throw new PiCapabilityError(gap)
+  }
+  const dispose = ctx.tools.register(definition)
   state.toolDisposers.set(tool.name, dispose)
   // Register the browser card at package mount, not after the first result.
   // The package and tool name must both match the verified contract, so no
@@ -4376,7 +4429,7 @@ function acceptsAgent(state: RuntimeState, agent: UnknownRecord | undefined): bo
 }
 
 function toolRuntime(ctx: Context, agent?: UnknownRecord): {
-  schemas(scope?: unknown): Array<{ name: string; description?: string; parameters?: unknown }>
+  getAll(scope?: unknown): Array<{ name: string; description?: string; parameters?: unknown }>
   restrict?(filter: { allow?: string[], deny?: string[] }): () => void
 } {
   const scoped = agent?.ctx as { tools?: ReturnType<typeof toolRuntime> } | undefined
@@ -4416,7 +4469,7 @@ function piToolPromptContribution(ctx: Context, state: RuntimeState): string {
 
 function getActiveTools(ctx: Context, state: RuntimeState): string[] {
   const agent = currentAgent(state)
-  const names = new Set(toolRuntime(ctx, agent).schemas(agent).map(tool => tool.name))
+  const names = new Set(toolRuntime(ctx, agent).getAll(agent).map(tool => tool.name))
   for (const [name, tool] of state.tools) {
     if (tool.exposure === 'hidden') names.delete(name)
     else if (tool.defaultActive === false || tool.exposure === 'deferred') {
@@ -4462,7 +4515,7 @@ function setActiveTools(ctx: Context, state: RuntimeState, names: string[]): voi
   const restrictable = restrictableToolNames(scopedTools, agent)
   const allow = restrictable === undefined ? unique : unique.filter(name => restrictable.has(name))
   if (restrictable !== undefined) {
-    const visible = new Set(scopedTools.schemas(agent as never).map(schema => schema.name))
+    const visible = new Set(scopedTools.getAll(agent as never).map(schema => schema.name))
     const unswitchable = [...visible].filter(name => !restrictable.has(name) && !unique.includes(name))
     if (unswitchable.length > 0) {
       logger(ctx).warn(
@@ -5272,7 +5325,7 @@ function createPiApi(ctx: Context, state: RuntimeState, extensionPath = state.pa
           .map(record => (record.definition as PiTool | undefined)?.name)
           .filter((name): name is string => typeof name === 'string'),
       )
-      return toolRuntime(ctx, currentAgent(state)).schemas(currentAgent(state))
+      return toolRuntime(ctx, currentAgent(state)).getAll(currentAgent(state))
         .filter(tool => !state.tools.has(tool.name) || visiblePiTools.has(tool.name))
         .map(tool => ({
           name: tool.name,
@@ -5607,7 +5660,10 @@ export async function applyPiPackage(ctx: Context, options: RuntimeOptions): Pro
     llmBridge: undefined,
     piAiRegistry: __createPiAiRuntimeRegistry(),
     subagentSessionFactory: undefined,
-    bridge: new PiSessionBridge(ref => fileContentForPi(ref, ctx as never)),
+    bridge: new PiSessionBridge(
+      ref => fileContentForPi(ref, ctx as never),
+      optionalService<{ messageProjections: readonly import('@deepseek-ai/dsh-session').SessionMessageProjection[] }>(ctx, 'sessions')?.messageProjections ?? [],
+    ),
     theme: sharedThemeFor(shared, ownerAgent),
     shortcuts: new Map(),
     messageRenderers: new Map(),

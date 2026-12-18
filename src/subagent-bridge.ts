@@ -1,4 +1,4 @@
-import type { Context } from '@deepseek-ai/cordis'
+import { Context } from '@deepseek-ai/cordis'
 import { createUserMessage, type ContentBlock } from '@deepseek-ai/dsh-llm'
 
 type UnknownRecord = Record<string, unknown>
@@ -133,15 +133,20 @@ function nativeToolNameOf(name: string): string {
  * scoped read is the one that sees them.
  */
 function childSchemas(
-  toolsService: { schemas(scope?: unknown): ReadonlyArray<{ name: string }> },
+  toolsService: {
+    getAll?(scope?: unknown): ReadonlyArray<{ name: string }>
+    schemas?(scope?: unknown): ReadonlyArray<{ name: string }>
+  },
   childAgent: unknown,
 ): ReadonlyArray<{ name: string }> {
+  const list = toolsService.getAll ?? toolsService.schemas
+  if (list === undefined) throw new Error('tool registry exposes neither getAll() nor schemas()')
+  if (childAgent === undefined) return Reflect.apply(list, toolsService, [])
   try {
-    if (childAgent !== undefined) return toolsService.schemas(childAgent)
+    return Reflect.apply(list, toolsService, [childAgent])
   } catch {
-    // fall through to the global read below
+    return Reflect.apply(list, toolsService, [])
   }
-  return toolsService.schemas()
 }
 
 /**
@@ -153,8 +158,9 @@ function childSchemas(
  * host-level mount had.
  */
 function unscopedEventContext(cordis: unknown): { on(name: string, callback: (...args: any[]) => unknown): () => void } {
-  const host = cordis as { root?: unknown, on(name: string, callback: (...args: any[]) => unknown): () => void }
-  return (host.root ?? host) as { on(name: string, callback: (...args: any[]) => unknown): () => void }
+  const host = cordis as Context & { on(name: string, callback: (...args: any[]) => unknown): () => void }
+  const rooted = host[Context.root]
+  return (rooted ?? host) as { on(name: string, callback: (...args: any[]) => unknown): () => void }
 }
 
 /** Flatten a Pi message's content to text for transcript seeding. */
@@ -615,12 +621,13 @@ export class PiBridgedAgentSession {
   #scopeTools(): Array<{ name: string, description?: unknown, parameters?: unknown }> {
     const agentCtx = (this.#handle.agent as { ctx?: { get?(name: string): unknown } }).ctx
     const toolsService = (typeof agentCtx?.get === 'function' ? agentCtx.get('tools') : undefined) as
-      | { schemas?(agent: unknown): ReadonlyArray<{ name: string, description?: unknown, parameters?: unknown }> }
+      | { getAll?(agent?: unknown): ReadonlyArray<{ name: string, description?: unknown, parameters?: unknown }> }
       | undefined
+    if (toolsService?.getAll === undefined) return []
     try {
-      return [...(toolsService?.schemas?.(this.#handle.agent) ?? [])]
+      return [...Reflect.apply(toolsService.getAll, toolsService, [this.#handle.agent])]
     } catch {
-      return []
+      return [...Reflect.apply(toolsService.getAll, toolsService, [])]
     }
   }
 
@@ -655,7 +662,7 @@ export class PiBridgedAgentSession {
     const toolsService = (typeof agentCtx?.get === 'function' ? agentCtx.get('tools') : undefined) as
       | {
         restrict(filter: { allow?: readonly string[] }): () => void
-        schemas(scope?: unknown): ReadonlyArray<{ name: string }>
+        getAll(scope?: unknown): ReadonlyArray<{ name: string }>
       }
       | undefined
     if (toolsService === undefined) return
@@ -667,13 +674,13 @@ export class PiBridgedAgentSession {
       // roster-owned surfaces stay reachable.
       let known: Set<string>
       try {
-        known = new Set(toolsService.schemas(this.#handle.agent).map(schema => schema.name))
+        known = new Set(Reflect.apply(toolsService.getAll, toolsService, [this.#handle.agent]).map(schema => schema.name))
       } catch {
-        known = new Set(toolsService.schemas().map(schema => schema.name))
+        known = new Set(Reflect.apply(toolsService.getAll, toolsService, []).map(schema => schema.name))
       }
-      this.#restrictionDispose = toolsService.restrict({
+      this.#restrictionDispose = Reflect.apply(toolsService.restrict, toolsService, [{
         allow: this.#activeToolNames.map(nativeToolNameOf).filter(name => known.has(name)),
-      })
+      }])
     } catch {
       // The scope may already be disposing; the façade list above still answers.
     }
@@ -924,7 +931,7 @@ export async function createBridgedAgentSession(
           const toolsService = (typeof childCtx.get === 'function' ? childCtx.get('tools') : undefined) as
             | {
               restrict(filter: { allow?: readonly string[] }): () => void
-              schemas(scope?: unknown): ReadonlyArray<{ name: string }>
+              getAll(scope?: unknown): ReadonlyArray<{ name: string }>
             }
             | undefined
           if (toolsService !== undefined) {
@@ -950,7 +957,7 @@ export async function createBridgedAgentSession(
           const toolsService = (typeof childCtx.get === 'function' ? childCtx.get('tools') : undefined) as
             | {
               restrict(filter: { deny?: readonly string[] }): () => void
-              schemas(scope?: unknown): ReadonlyArray<{ name: string }>
+              getAll(scope?: unknown): ReadonlyArray<{ name: string }>
             }
             | undefined
           if (toolsService !== undefined) {

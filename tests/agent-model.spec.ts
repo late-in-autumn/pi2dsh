@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { AgentModel, modelSelectionProjectionDefinition } from '@deepseek-ai/dsh-agent'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
-import SessionProjections from '@deepseek-ai/dsh-session-projection'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import { readAgentModel, selectAgentModel } from '../src/agent-model.js'
+import { createSession, mountSessions } from './lib/dsh-compat.js'
 
 const contexts: Context[] = []
 afterEach(async () => { for (const ctx of contexts.splice(0)) await ctx.fiber.dispose() })
@@ -11,10 +11,9 @@ afterEach(async () => { for (const ctx of contexts.splice(0)) await ctx.fiber.di
 async function fixture(id: string) {
   const ctx = new Context()
   contexts.push(ctx)
-  await ctx.plugin(SessionStore)
-  await ctx.plugin(SessionProjections)
+  await mountSessions(ctx)
   const projection = await ctx.sessionProjections.register(modelSelectionProjectionDefinition)
-  const session = ctx.sessions.create(SessionId(id), { meta: { cwd: process.cwd(), createdAt: Date.now() } })
+  const session = createSession(ctx, SessionId(id), { cwd: process.cwd(), createdAt: Date.now() })
   const model = new AgentModel(() => projection.stateOf(session), session, { provider: 'first', model: 'one' })
   return { ctx, session, agent: { model, session } }
 }

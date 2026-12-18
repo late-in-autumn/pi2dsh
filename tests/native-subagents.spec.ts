@@ -35,7 +35,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
 import { CallId, mountAgentLoop } from './lib/dsh-compat.js'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
@@ -171,7 +172,7 @@ interface AgentsFace {
   create(options: Record<string, unknown>): Promise<AgentHandle>
 }
 interface ToolsFace {
-  schemas(agent: unknown): Array<{ name: string }>
+  getAll(agent: unknown): Array<{ name: string }>
   execute(request: Record<string, unknown>): Promise<{ isError?: boolean, content: Array<{ type: string, text?: string }> }>
 }
 
@@ -187,7 +188,7 @@ async function createChildOf(parent: Record<string, unknown>, sessionId: string)
 
 function nativeNames(ctx: Context, agent: unknown): string[] {
   const tools = (ctx as unknown as { tools: ToolsFace }).tools
-  return tools.schemas(agent).map(schema => schema.name).filter(name => name.startsWith('native_')).sort()
+  return tools.getAll(agent).map(schema => schema.name).filter(name => name.startsWith('native_')).sort()
 }
 
 function nativeNamesSafe(ctx: Context, agent: unknown): string[] {
@@ -361,8 +362,8 @@ describe('serveNativeSubagents opt-in', () => {
         meta: { origin: 'subagent' },
       })
 
-      const agents = (ctx as unknown as { agents: { roots(): unknown[] } }).agents
-      expect(agents.roots().includes(rootChild.agent)).toBe(true)
+      const agents = (ctx as unknown as { agents: { list(): unknown[] } }).agents
+      expect(agents.list().includes(rootChild.agent)).toBe(true)
 
       // Served exactly once: the root path's mount.
       await waitFor(() => nativeNames(ctx, rootChild.agent).length === 2, 'root child probe tools')

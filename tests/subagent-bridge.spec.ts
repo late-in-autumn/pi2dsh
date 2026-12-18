@@ -1,7 +1,8 @@
-import { mountSessions } from './lib/dsh-compat.js'
+import { createSession, mountSessions } from './lib/dsh-compat.js'
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import { runtimeInternals } from '../src/runtime.js'
 import { childLabel, createBridgedAgentSession, type SubagentHost } from '../src/subagent-bridge.js'
 
@@ -38,6 +39,15 @@ function makeHost(ctx: Context, deliveries: Array<{ mode: string, message: unkno
   }
 }
 
+const emittedSessionSeqs = new WeakMap<object, number>()
+function emitSessionEvent(ctx: Context, session: object, event: UnknownRecord): void {
+  const next = emittedSessionSeqs.get(session) ?? 0
+  emittedSessionSeqs.set(session, next + 1)
+  ;(ctx as unknown as { emit(name: string, ...args: unknown[]): void }).emit('session/event', session, {
+    seq: next, time: Date.now(), ...event,
+  })
+}
+
 describe('Pi createAgentSession bridged onto real DSH agents', () => {
   it('fails explicitly when the composition has no agent factory', async () => {
     const ctx = new Context()
@@ -52,9 +62,7 @@ describe('Pi createAgentSession bridged onto real DSH agents', () => {
   it('creates a child through the factory, projects its durable events, and completes prompt() on turn end', async () => {
     const ctx = new Context()
     await mountSessions(ctx)
-    const session = ctx.sessions.create(SessionId(`sub-${Date.now()}`), {
-      meta: { createdAt: Date.now(), cwd: process.cwd() },
-    })
+    const session = createSession(ctx, SessionId(`sub-${Date.now()}`), { createdAt: Date.now(), cwd: process.cwd() })
     let disposed = 0
     const cancels: unknown[] = []
     const created: UnknownRecord[] = []
@@ -84,9 +92,7 @@ describe('Pi createAgentSession bridged onto real DSH agents', () => {
     const seen: string[] = []
     pi.subscribe(event => seen.push(String((event as UnknownRecord).type)))
 
-    const emit = (event: UnknownRecord): void => {
-      ;(ctx as unknown as { emit(name: string, ...args: unknown[]): void }).emit('session/event', session, event)
-    }
+    const emit = (event: UnknownRecord): void => emitSessionEvent(ctx, session, event)
     const prompted = pi.prompt('investigate this')
     // The child's turn can only begin after the prompt message is delivered;
     // wait for that delivery before replaying the durable events.
@@ -123,9 +129,7 @@ describe('Pi createAgentSession bridged onto real DSH agents', () => {
   it('exposes Pi\'s settable AgentState transcript and carries a seeded transcript into the child', async () => {
     const ctx = new Context()
     await mountSessions(ctx)
-    const session = ctx.sessions.create(SessionId(`seed-${Date.now()}`), {
-      meta: { createdAt: Date.now(), cwd: process.cwd() },
-    })
+    const session = createSession(ctx, SessionId(`seed-${Date.now()}`), { createdAt: Date.now(), cwd: process.cwd() })
     const realGet = (ctx as unknown as { get(name: string): unknown }).get.bind(ctx)
     const mockAgents = {
       async create() {
@@ -159,8 +163,7 @@ describe('Pi createAgentSession bridged onto real DSH agents', () => {
 
     const prompted = typed.prompt('follow-up question')
     await new Promise(resolve => setTimeout(resolve, 10))
-    ;(ctx as unknown as { emit(name: string, ...args: unknown[]): void })
-      .emit('session/event', session, { type: 'turn/end', data: { turn: 1 } })
+    emitSessionEvent(ctx, session, { type: 'turn/end', data: { turn: 1 } })
     await prompted
 
     // The seeded transcript really reached the child before its prompt.
@@ -180,8 +183,7 @@ describe('Pi createAgentSession bridged onto real DSH agents', () => {
     ]
     const again = typed.prompt('second follow-up')
     await new Promise(resolve => setTimeout(resolve, 10))
-    ;(ctx as unknown as { emit(name: string, ...args: unknown[]): void })
-      .emit('session/event', session, { type: 'turn/end', data: { turn: 2 } })
+    emitSessionEvent(ctx, session, { type: 'turn/end', data: { turn: 2 } })
     await again
     expect(deliveries).toHaveLength(3)
     expect(deliveries[2]?.mode).toBe('followup')
@@ -259,9 +261,7 @@ describe('Pi createAgentSession bridged onto real DSH agents', () => {
   it("records the host's own subagent identity in the child log so DSH can list and reopen it", async () => {
     const ctx = new Context()
     await mountSessions(ctx)
-    const session = ctx.sessions.create(SessionId(`ident-${Date.now()}`), {
-      meta: { createdAt: Date.now(), cwd: process.cwd() },
-    })
+    const session = createSession(ctx, SessionId(`ident-${Date.now()}`), { createdAt: Date.now(), cwd: process.cwd() })
     const realGet = (ctx as unknown as { get(name: string): unknown }).get.bind(ctx)
     ;(ctx as unknown as { get(name: string): unknown }).get = (name: string) =>
       name === 'agents'
@@ -296,9 +296,7 @@ describe('Pi createAgentSession bridged onto real DSH agents', () => {
   it("labels an in-memory child with the ecosystem's side-thread prefix", async () => {
     const ctx = new Context()
     await mountSessions(ctx)
-    const session = ctx.sessions.create(SessionId(`side-${Date.now()}`), {
-      meta: { createdAt: Date.now(), cwd: process.cwd() },
-    })
+    const session = createSession(ctx, SessionId(`side-${Date.now()}`), { createdAt: Date.now(), cwd: process.cwd() })
     const realGet = (ctx as unknown as { get(name: string): unknown }).get.bind(ctx)
     ;(ctx as unknown as { get(name: string): unknown }).get = (name: string) =>
       name === 'agents'
@@ -323,9 +321,7 @@ describe('Pi createAgentSession bridged onto real DSH agents', () => {
   it('keeps an aborted child quiet — a post-abort wake is re-cancelled until the next prompt()', async () => {
     const ctx = new Context()
     await mountSessions(ctx)
-    const session = ctx.sessions.create(SessionId(`quiet-${Date.now()}`), {
-      meta: { createdAt: Date.now(), cwd: process.cwd() },
-    })
+    const session = createSession(ctx, SessionId(`quiet-${Date.now()}`), { createdAt: Date.now(), cwd: process.cwd() })
     const cancels: unknown[] = []
     const realGet = (ctx as unknown as { get(name: string): unknown }).get.bind(ctx)
     ;(ctx as unknown as { get(name: string): unknown }).get = (name: string) =>
@@ -343,9 +339,7 @@ describe('Pi createAgentSession bridged onto real DSH agents', () => {
     const { session: pi } = await createBridgedAgentSession(makeHost(ctx, deliveries), {})
     const seen: string[] = []
     pi.subscribe(event => seen.push(String((event as UnknownRecord).type)))
-    const emit = (event: UnknownRecord): void => {
-      ;(ctx as unknown as { emit(name: string, ...args: unknown[]): void }).emit('session/event', session, event)
-    }
+    const emit = (event: UnknownRecord): void => emitSessionEvent(ctx, session, event)
 
     pi.abort()
     expect(cancels).toHaveLength(1)
@@ -378,9 +372,7 @@ describe('Pi createAgentSession bridged onto real DSH agents', () => {
   it('queues steer and followUp through the delivery channel and returns awaitable promises', async () => {
     const ctx = new Context()
     await mountSessions(ctx)
-    const session = ctx.sessions.create(SessionId(`queue-${Date.now()}`), {
-      meta: { createdAt: Date.now(), cwd: process.cwd() },
-    })
+    const session = createSession(ctx, SessionId(`queue-${Date.now()}`), { createdAt: Date.now(), cwd: process.cwd() })
     const realGet = (ctx as unknown as { get(name: string): unknown }).get.bind(ctx)
     ;(ctx as unknown as { get(name: string): unknown }).get = (name: string) =>
       name === 'agents'
@@ -416,9 +408,7 @@ describe('Pi createAgentSession bridged onto real DSH agents', () => {
   it('projects a durable tool/result into Pi\'s tool_execution_end with the tool name and error flag', async () => {
     const ctx = new Context()
     await mountSessions(ctx)
-    const session = ctx.sessions.create(SessionId(`toolend-${Date.now()}`), {
-      meta: { createdAt: Date.now(), cwd: process.cwd() },
-    })
+    const session = createSession(ctx, SessionId(`toolend-${Date.now()}`), { createdAt: Date.now(), cwd: process.cwd() })
     const realGet = (ctx as unknown as { get(name: string): unknown }).get.bind(ctx)
     ;(ctx as unknown as { get(name: string): unknown }).get = (name: string) =>
       name === 'agents'
@@ -431,9 +421,7 @@ describe('Pi createAgentSession bridged onto real DSH agents', () => {
     pi.subscribe(event => {
       if ((event as UnknownRecord).type === 'tool_execution_end') ends.push(event as UnknownRecord)
     })
-    const emit = (event: UnknownRecord): void => {
-      ;(ctx as unknown as { emit(name: string, ...args: unknown[]): void }).emit('session/event', session, event)
-    }
+    const emit = (event: UnknownRecord): void => emitSessionEvent(ctx, session, event)
     emit({ type: 'tool/call', data: { turn: 1, step: 1, callId: 'call-1', name: 'bash', arguments: '{}' } })
     emit({
       type: 'tool/result',
@@ -777,9 +765,7 @@ describe('per-child thinking level and adoption', () => {
   async function harness(adopted: Array<{ child: unknown, level?: string }>) {
     const ctx = new Context()
     await mountSessions(ctx)
-    const session = ctx.sessions.create(SessionId(`think-${Date.now()}-${Math.random().toString(36).slice(2)}`), {
-      meta: { createdAt: Date.now(), cwd: process.cwd() },
-    })
+    const session = createSession(ctx, SessionId(`think-${Date.now()}-${Math.random().toString(36).slice(2)}`), { createdAt: Date.now(), cwd: process.cwd() })
     const realGet = (ctx as unknown as { get(name: string): unknown }).get.bind(ctx)
     ;(ctx as unknown as { get(name: string): unknown }).get = (name: string) =>
       name === 'agents'
@@ -820,7 +806,7 @@ describe('modern DSH child creation and stream contract', () => {
   it('uses the explicit setup Agent, preserves parent ownership, and isolates stream attempts', async () => {
     const ctx = new Context()
     await mountSessions(ctx)
-    const session = ctx.sessions.create(SessionId('modern-child'), { meta: { cwd: process.cwd() } })
+    const session = createSession(ctx, SessionId('modern-child'), { cwd: process.cwd() })
     const parent = { id: 'live-parent' }
     const schemaScopes: unknown[] = []
     const restrictions: unknown[] = []

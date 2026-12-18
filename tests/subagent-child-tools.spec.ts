@@ -14,7 +14,8 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { CallId, mountAgentLoop } from './lib/dsh-compat.js'
@@ -85,7 +86,7 @@ describe('createAgentSession child tools on a real DSH composition', () => {
     const tools = (ctx as unknown as {
       tools: {
         register(definition: UnknownRecord): () => void
-        schemas(agent: unknown): ReadonlyArray<{ name: string }>
+        getAll(agent: unknown): ReadonlyArray<{ name: string }>
         execute(request: UnknownRecord): Promise<{ content: Array<{ text?: string }> }>
       }
     }).tools
@@ -122,11 +123,11 @@ describe('createAgentSession child tools on a real DSH composition', () => {
 
     // The child's REAL visibility: allowlisted global + scoped custom, and
     // nothing else. The parent keeps both globals and never sees the custom.
-    const childNames = tools.schemas(child).map(schema => schema.name)
+    const childNames = tools.getAll(child).map(schema => schema.name)
     expect(childNames).toContain('child_probe')
     expect(childNames).toContain('host_probe')
     expect(childNames).not.toContain('other_tool')
-    const parentNames = tools.schemas(parent).map(schema => schema.name)
+    const parentNames = tools.getAll(parent).map(schema => schema.name)
     expect(parentNames).toContain('host_probe')
     expect(parentNames).toContain('other_tool')
     expect(parentNames).not.toContain('child_probe')
@@ -152,7 +153,7 @@ describe('createAgentSession child tools on a real DSH composition', () => {
     }
     expect(session.getActiveToolNames()).toEqual(expect.arrayContaining(['child_probe', 'host_probe']))
     session.setActiveToolsByName(['other_tool'])
-    const renamed = tools.schemas(child).map(schema => schema.name)
+    const renamed = tools.getAll(child).map(schema => schema.name)
     expect(renamed).toContain('other_tool')
     expect(renamed).not.toContain('host_probe')
     expect(renamed).toContain('child_probe')

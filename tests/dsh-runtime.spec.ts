@@ -1,4 +1,4 @@
-import { mountSessions } from './lib/dsh-compat.js'
+import { registerAgent, createSession, mountSessions } from './lib/dsh-compat.js'
 import { mountTools, executeTool } from './lib/dsh-compat.js'
 import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -11,7 +11,8 @@ import LocalAttachmentStore from '@deepseek-ai/dsh-attachment-local'
 import LlmRuntime, { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { CallId, registerFixtureAnswerer } from './lib/dsh-compat.js'
 import { createScope, type Scope } from '@deepseek-ai/dsh-scope'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
 import SystemPrompt, { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
@@ -190,9 +191,7 @@ describe('an installed Pi package in the real DSH runtime', () => {
       thinking: 'high',
     })
 
-    const session = ctx.sessions.create(SessionId('pi2dsh-integration'), {
-      meta: { createdAt: Date.now(), cwd: scratch },
-    })
+    const session = createSession(ctx, SessionId('pi2dsh-integration'), { createdAt: Date.now(), cwd: scratch })
     const injected: unknown[] = []
     const steered: unknown[] = []
     const followedUp: unknown[] = []
@@ -214,14 +213,14 @@ describe('an installed Pi package in the real DSH runtime', () => {
       inject: ['tools', 'systemPrompt'],
     }))
     agent.ctx = agentScope.ctx
-    const disposeAgent = ctx.agents.register(agent as never)
+    const disposeAgent = await registerAgent(ctx, agent as never)
 
     await disposeAgent
     await settle()
-    expect(ctx.tools.schemas(agent as never).map(tool => tool.name).sort()).toEqual([
+    expect(ctx.tools.getAll(agent as never).map(tool => tool.name).sort()).toEqual([
       'pi_api_probe', 'pi_ask_probe', 'pi_exec_probe', 'pi_greet', 'pi_image_probe', 'pi_message_probe',
     ])
-    expect(ctx.tools.schemas().map(tool => tool.name)).toContain('pi_probe')
+    expect(ctx.tools.getAll().map(tool => tool.name)).toContain('pi_probe')
 
     const execProbe = await executeTool(ctx, {
       signal,
@@ -838,9 +837,7 @@ describe('logging in is what makes a gateway\'s models selectable', () => {
       let announcements = 0
       ctx.on('llm/adapters-updated' as never, (() => { announcements += 1 }) as never)
 
-      const session = ctx.sessions.create(SessionId('pi2dsh-login-models'), {
-        meta: { createdAt: Date.now(), cwd: scratch },
-      })
+      const session = createSession(ctx, SessionId('pi2dsh-login-models'), { createdAt: Date.now(), cwd: scratch })
       const agent = { id: session.id, session, ctx: undefined as unknown, options: {}, inbox: {}, status: 'idle' }
       const result = await ctx.commands.execute(agent as never, '/login fixgw', [], new AbortController().signal)
       expect(result?.result.kind).toBe('success')
@@ -931,9 +928,7 @@ describe('an OAuth-only provider has no models until logging in gives it a route
       // Before the login there is nothing to route with, so nothing is written.
       expect(written).toEqual([])
 
-      const session = ctx.sessions.create(SessionId('pi2dsh-oauth-route'), {
-        meta: { createdAt: Date.now(), cwd: scratch },
-      })
+      const session = createSession(ctx, SessionId('pi2dsh-oauth-route'), { createdAt: Date.now(), cwd: scratch })
       const agent = { id: session.id, session, ctx: undefined as unknown, options: {}, inbox: {}, status: 'idle' }
       const result = await ctx.commands.execute(agent as never, '/login fixauth', [], new AbortController().signal)
       expect(result?.result.kind).toBe('success')
@@ -1423,9 +1418,7 @@ describe('the credential behind the reference the profile names', () => {
       } as Plugin.Object)
       await settle()
 
-      const session = ctx.sessions.create(SessionId('pi2dsh-cred-publish'), {
-        meta: { createdAt: Date.now(), cwd: scratch },
-      })
+      const session = createSession(ctx, SessionId('pi2dsh-cred-publish'), { createdAt: Date.now(), cwd: scratch })
       const agent = { id: session.id, session, ctx: undefined as unknown, options: {}, inbox: {}, status: 'idle' }
       await ctx.commands.execute(agent as never, '/login fixcred', [], new AbortController().signal)
       await settle()

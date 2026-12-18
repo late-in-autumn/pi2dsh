@@ -1,4 +1,4 @@
-import { mountSessions } from './lib/dsh-compat.js'
+import { registerAgent, createSession, mountSessions } from './lib/dsh-compat.js'
 import { mountTools } from './lib/dsh-compat.js'
 // resources_discover contract — Pi fires it right after session_start with the
 // session cwd; handlers hand back extra skill roots (pi-code: the project's
@@ -11,7 +11,8 @@ import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context, type Plugin } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
@@ -81,10 +82,9 @@ describe('resources_discover on DSH', () => {
       skills: { list(options: { cwd: string, signal: AbortSignal }): Promise<Array<{ name: string, provider: string }>>, get(name: string, options: { cwd: string, signal: AbortSignal }): Promise<{ content: string } | undefined> }
       emit(name: string, payload: Record<string, unknown>): void
     }
-    const session = typed.sessions.create(SessionId('pi2dsh-rd'), { meta: { createdAt: Date.now(), cwd: project } })
+    const session = createSession(ctx, SessionId('pi2dsh-rd'), { createdAt: Date.now(), cwd: project })
     const agent = { id: session.id, session, options: {}, steer() {}, inject() {}, followup() {}, whenIdle: () => Promise.resolve() }
-    typed.agents.register(agent)
-    typed.emit('agent/session-start', { agent, source: 'fresh' })
+    await registerAgent(ctx, agent as never)
     const signal = new AbortController().signal
     const deadline = Date.now() + 5000
     let listed: Array<{ name: string, provider: string }> = []

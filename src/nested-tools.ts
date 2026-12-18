@@ -14,7 +14,7 @@ const identities = new Map<symbol, string>()
 const updates = new Map<symbol, (value: unknown) => void>()
 
 export function parentPiToolCallId(exec: ToolExecution): string | undefined {
-  return exec.parent === undefined ? undefined : identities.get(exec.parent)
+  return exec.parent === undefined ? undefined : identities.get(exec.parent.token)
 }
 
 export function publishNestedToolUpdate(exec: ToolExecution, value: unknown): void {
@@ -40,12 +40,13 @@ export function nestedToolCaller(
     const toolCall = { type: 'toolCall', id, name, arguments: args }
     try {
       const signal = options.signal === undefined ? parent.signal : AbortSignal.any([parent.signal, options.signal])
-      const pipeline = new ToolExecutionPipeline(ctx)
+      const pipeline = new ToolExecutionPipeline(ctx, { get: (name, scope) => ctx.tools.get(name, scope) })
       const prepared = await pipeline.prepare({
-        callId: ToolCallId(id), rootCallId: parent.rootCallId, parent: parent.token,
+        callId: ToolCallId(id), rootCallId: parent.rootCallId,
+        parent: { token: parent.token, host: parent.host ?? undefined },
         name, arguments: projectArguments(name, args), signal,
         ...(parent.agent === undefined ? {} : { agent: parent.agent }),
-        ...(parent.toolSet === undefined ? {} : { toolSet: parent.toolSet }),
+        ...(parent.toolStep === undefined ? {} : { toolStep: parent.toolStep }),
       })
       if (options.onUpdate !== undefined) updates.set(prepared.exec.token, options.onUpdate)
       try {

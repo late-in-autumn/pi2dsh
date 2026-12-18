@@ -6,7 +6,8 @@ import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry, { assembleContextFor } from '@deepseek-ai/dsh-agent'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
 import { CallId, mountAgentLoop } from './lib/dsh-compat.js'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 
@@ -167,8 +168,6 @@ describe('per-agent mount on stock rc.8 core events and waterfalls', () => {
     })
     expect(log).toContain('executed:pi_probe_2')
 
-    // Registry enumeration exists for the backfill path.
-    expect(typeof registry.roots).toBe('function')
     await b.dispose()
   }, 20000)
 })

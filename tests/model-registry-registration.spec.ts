@@ -1,4 +1,4 @@
-import { mountSessions } from './lib/dsh-compat.js'
+import { registerAgent, createSession, mountSessions } from './lib/dsh-compat.js'
 import { mountTools } from './lib/dsh-compat.js'
 // ctx.modelRegistry's registration surface — Pi 0.84.1 model-registry.ts:
 // registerProvider (both overloads), unregisterProvider,
@@ -18,7 +18,8 @@ import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context, type Plugin } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
@@ -98,13 +99,12 @@ describe('ctx.modelRegistry registration surface', () => {
     const typed = ctx as unknown as {
       sessions: { create(id: unknown, options: Record<string, unknown>): { id: unknown } }
       agents: { register(agent: Record<string, unknown>): () => void }
-      tools: { schemas(agent: unknown): Array<{ name: string }> }
+      tools: { getAll(agent: unknown): Array<{ name: string }> }
       emit(name: string, payload: Record<string, unknown>): void
     }
-    const session = typed.sessions.create(SessionId('pi2dsh-registry'), { meta: { createdAt: Date.now(), cwd: bundle } })
+    const session = createSession(ctx, SessionId('pi2dsh-registry'), { createdAt: Date.now(), cwd: bundle })
     const agent = { id: session.id, session, options: {}, steer() {}, inject() {}, followup() {}, whenIdle: () => Promise.resolve() }
-    typed.agents.register(agent)
-    typed.emit('agent/session-start', { agent, source: 'fresh' })
+    await registerAgent(ctx, agent as never)
     const deadline = Date.now() + 5000
     while ((globalThis as Record<string, unknown>).__registryProbe === undefined && Date.now() < deadline) {
       await new Promise(resolve => setTimeout(resolve, 25))
@@ -125,7 +125,7 @@ describe('ctx.modelRegistry registration surface', () => {
     expect(probe.noConfig).toBe('Provider config is required when registering by name')
     expect(probe.after).toEqual({ ids: [], config: undefined, native: undefined })
     // The regression's user-visible half: the package's tool is offered to this agent.
-    expect(typed.tools.schemas(agent).map(tool => tool.name)).toContain('registry_probe_tool')
+    expect(typed.tools.getAll(agent).map(tool => tool.name)).toContain('registry_probe_tool')
     await mounted.dispose()
   })
 })
@@ -167,13 +167,12 @@ describe('an unawaited pi.sendMessage that cannot be delivered', () => {
       agents: { register(agent: Record<string, unknown>): () => void }
       emit(name: string, payload: Record<string, unknown>): void
     }
-    const session = typed.sessions.create(SessionId('pi2dsh-late-send'), { meta: { createdAt: Date.now(), cwd: bundle } })
+    const session = createSession(ctx, SessionId('pi2dsh-late-send'), { createdAt: Date.now(), cwd: bundle })
     // The shape DSH's loop answers with once the agent's inbox is torn down.
     const gone = () => { throw new Error('cannot read inbox state: its projection registration is not active') }
     const agent = { id: session.id, session, options: {}, steer: gone, inject: gone, followup: gone, whenIdle: () => Promise.resolve() }
-    typed.agents.register(agent)
     delete (globalThis as Record<string, unknown>).__lateSend
-    typed.emit('agent/session-start', { agent, source: 'fresh' })
+    await registerAgent(ctx, agent as never)
     const deadline = Date.now() + 5000
     while ((globalThis as Record<string, unknown>).__lateSend === undefined && Date.now() < deadline) {
       await new Promise(resolve => setTimeout(resolve, 25))

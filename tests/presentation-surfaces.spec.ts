@@ -1,4 +1,4 @@
-import { mountSessions } from './lib/dsh-compat.js'
+import { createSession, mountSessions } from './lib/dsh-compat.js'
 import { mountTools } from './lib/dsh-compat.js'
 // One test per Pi presentation surface, locked at the seam the browser half
 // actually reads.
@@ -19,7 +19,8 @@ import { pathToFileURL } from 'node:url'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { Context, type Plugin } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
@@ -261,7 +262,7 @@ beforeAll(async () => {
   }
   await ctx.plugin(mount)
 
-  const session = ctx.sessions.create(SessionId(SESSION), { meta: { createdAt: Date.now(), cwd: scratch } })
+  const session = createSession(ctx, SessionId(SESSION), { createdAt: Date.now(), cwd: scratch })
   agent = {
     id: session.id,
     session,

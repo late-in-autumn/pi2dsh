@@ -19,7 +19,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renam
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { isPiEphemeralSession, isPiUserMessage, readSessionEvents } from './session-events.js'
-import { foldSurface } from '@deepseek-ai/dsh-session'
+import { foldSurface } from '@deepseek-ai/dsh-session-store'
 import { getAgentDir } from './compat/vendor/pi-config-shim.js'
 import { fileContentForPi } from './dsh-content.js'
 import { getDefaultSessionDir, buildSessionProjection } from './compat/vendor/pi-session-manager.js'
@@ -153,7 +153,10 @@ function dshToPiContent(content: unknown, fileContent: (ref: unknown) => unknown
 }
 
 export class PiSessionBridge {
-  constructor(private readonly fileContent: (ref: unknown) => unknown = fileContentForPi) {}
+  constructor(
+    private readonly fileContent: (ref: unknown) => unknown = fileContentForPi,
+    private readonly messageProjections: readonly import('@deepseek-ai/dsh-session').SessionMessageProjection[] = [],
+  ) {}
   private readonly records = new Map<string, SidecarRecord[]>()
   private readonly loaded = new Set<string>()
   private readonly exportedSessions = new Map<string, { session: DshSessionLike; cwd: string }>()
@@ -420,7 +423,7 @@ export class PiSessionBridge {
    */
   visibleSeqs(session: DshSessionLike): Set<number> | undefined {
     try {
-      return new Set(foldSurface(sessionEvents(session) as never).nodes)
+      return new Set(foldSurface(sessionEvents(session) as never, this.messageProjections).nodes)
     } catch {
       return undefined
     }

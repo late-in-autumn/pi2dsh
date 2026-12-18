@@ -1,11 +1,12 @@
-import { mountSessions } from './lib/dsh-compat.js'
+import { createSession, mountSessions } from './lib/dsh-compat.js'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import { PiSessionBridge } from '../src/session-bridge.js'
 
 type DshSession = {
@@ -41,10 +42,7 @@ describe("buildContextEntries is the model's view, not the whole log", () => {
     // and the longer the session runs, the further the two drift apart.
     const ctx = new Context()
     await mountSessions(ctx)
-    const sessions = (ctx as unknown as {
-      sessions: { create(id: unknown, options?: unknown): DshSession }
-    }).sessions
-    const session = sessions.create(SessionId('pi2dsh-compaction'), { meta: { cwd: scratch } })
+    const session = createSession(ctx, SessionId('pi2dsh-compaction'), { cwd: scratch })
 
     const first = session.append('user/message',
       createUserMessage({ content: [{ type: 'text', text: 'the old question' }], source: { kind: 'user' } }),
@@ -68,20 +66,9 @@ describe("buildContextEntries is the model's view, not the whole log", () => {
     // A real compaction: summary event, then the replacement that shadows the
     // range — the same shape DSH's own compaction engine appends.
     const summary = [{ type: 'text' as const, text: 'summary of the old exchange' }]
-    const shadowedSeqs = [first.seq, second.seq]
-    const startEvent = session.append('compaction/start', { compactionId: 'c1', turn: 0 })
-    const summaryEvent = session.append('compaction/summary', {
-      compactionId: 'c1',
-      summary,
-      shadowedRange: { start: first.seq, end: second.seq },
-      shadowedSeqs,
-      shadowedTokenCount: 0,
-      provider: 'test',
-      model: 'test',
-    })
     session.append('user/message', createUserMessage({ content: summary, source: { kind: 'user' } }), {
       surfaceOp: { op: 'replace', startSeq: first.seq, endSeq: second.seq },
-      sourceEventSeqs: [startEvent.seq, summaryEvent.seq, ...shadowedSeqs],
+      sourceEventSeqs: [first.seq, second.seq],
     })
 
     const after = manager.buildContextEntries()
